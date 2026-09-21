@@ -6,11 +6,12 @@
 
 ## Usage
 ### Run Client
-Windows
+Windows - 直接运行
 ```
 myrayc.exe -c "//example.com:443/?security=tls&path=/secret_path"
 ```
 Windows - 在 .bat 中运行
+
 如果你的你的连接是URL编码过的
 百分号要双写转义
 ```
