@@ -1,3 +1,8 @@
+Legal Disclaimer
+
+Export/import and/or use of cryptography software, cryptographic hooks, or technical details about cryptography may be restricted in some parts of the world.
+It is your responsibility to determine the legal status of your usage or participation.
+
 **This is AI work,use with caution**
 
 # Go VLESS HTTPUpgrade Client
