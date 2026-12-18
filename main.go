@@ -119,18 +119,8 @@ func parseServerURL(serverURL string) *serverInfo {
 func handle(c *net.TCPConn, si *serverInfo) {
 	defer c.Close()
 
-	// SOCKS5 greeting
-	if err := socks5Handshake(c); err != nil {
-		return
-	}
-
-	host, port, err := socks5ReadRequest(c)
+	host, port, err := socks5Handshake(c)
 	if err != nil {
-		return
-	}
-
-	// Reply Success 0
-	if err := socks5Reply(c, 0x00); err != nil {
 		return
 	}
 
@@ -146,15 +136,14 @@ func handle(c *net.TCPConn, si *serverInfo) {
 	// relay
 	//	go io.Copy(remote, c)
 	//	io.Copy(c, remote)
-	// 双向转发。
+	// 双向转发
 	errCh := make(chan error, 2)
 
 	go func() {
-		//Wrap here but not in dialRemote() for pack first stream together
-		var b bytes.Buffer
-		b.Grow(4096)
+		//Pack first few packets together
+		b := bytes.NewBuffer(make([]byte, 0, 4096))
 		b.Write(si.httpHeader)
-		writeVLESSRequest(&b, host, port)
+		writeVLESSRequest(b, host, port)
 		//b_debug := b.Len()
 		buf := b.AvailableBuffer()
 		n, err := c.Read(buf[:cap(buf)])
@@ -205,102 +194,85 @@ func handle(c *net.TCPConn, si *serverInfo) {
 		fmt.Println(err)
 	}
 }
+func socks5Handshake(c *net.TCPConn) (string, uint16, error) {
+	var buf [255]byte
 
-func socks5Handshake(c *net.TCPConn) error {
-	// VER, NMETHODS
-	//h := make([]byte, 2)
-	var h [2]byte
-	if _, err := io.ReadFull(c, h[:]); err != nil {
-		return err
-	}
-
-	if h[0] != 0x05 {
-		return errors.New("not SOCKS5")
-	}
-
-	methods := make([]byte, int(h[1]))
-	if _, err := io.ReadFull(c, methods); err != nil {
-		return err
-	}
-
-	// 0x00 = NO AUTHENTICATION REQUIRED
-	_, err := c.Write([]byte{0x05, 0x00})
-	return err
-}
-
-func socks5ReadRequest(c *net.TCPConn) (string, uint16, error) {
-	//h := make([]byte, 4)
-	var h [4]byte
-	if _, err := io.ReadFull(c, h[:]); err != nil {
+	// 1. SOCKS5 authentication negotiation
+	if _, err := io.ReadFull(c, buf[:2]); err != nil {
 		return "", 0, err
 	}
 
-	if h[0] != 0x05 {
+	if buf[0] != 0x05 {
+		return "", 0, errors.New("not SOCKS5")
+	}
+
+	n := int(buf[1])
+	if _, err := io.ReadFull(c, buf[:n]); err != nil {
+		return "", 0, err
+	}
+
+	// NO AUTHENTICATION REQUIRED
+	if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
+		return "", 0, err
+	}
+
+	// 2. Read SOCKS5 request
+	if _, err := io.ReadFull(c, buf[:4]); err != nil {
+		return "", 0, err
+	}
+
+	if buf[0] != 0x05 {
 		return "", 0, errors.New("bad SOCKS version")
 	}
 
-	if h[1] != 0x01 {
+	if buf[1] != 0x01 {
 		return "", 0, errors.New("only CONNECT supported")
 	}
 
 	var host string
 
-	switch h[3] {
+	switch buf[3] {
 	case 0x01: // IPv4
-		//b := make([]byte, 4)
-		var b [4]byte
-		if _, err := io.ReadFull(c, b[:]); err != nil {
+		if _, err := io.ReadFull(c, buf[:4]); err != nil {
 			return "", 0, err
 		}
-		host = net.IP(b[:]).String()
+		host = net.IP(buf[:4]).String()
 
-	case 0x03: // domain
-		//n := make([]byte, 1)
-		var n [1]byte
-		if _, err := io.ReadFull(c, n[:]); err != nil {
+	case 0x03: // Domain
+		if _, err := io.ReadFull(c, buf[:1]); err != nil {
 			return "", 0, err
 		}
 
-		b := make([]byte, n[0])
-		if _, err := io.ReadFull(c, b); err != nil {
+		n := int(buf[0])
+		if _, err := io.ReadFull(c, buf[:n]); err != nil {
 			return "", 0, err
 		}
-
-		host = string(b)
+		host = string(buf[:n])
 
 	case 0x04: // IPv6
-		//b := make([]byte, 16)
-		var b [16]byte
-		if _, err := io.ReadFull(c, b[:]); err != nil {
+		if _, err := io.ReadFull(c, buf[:16]); err != nil {
 			return "", 0, err
 		}
-		host = net.IP(b[:]).String()
+		host = net.IP(buf[:16]).String()
 
 	default:
 		return "", 0, errors.New("unknown address type")
 	}
 
-	//p := make([]byte, 2)
-	var p [2]byte
-	if _, err := io.ReadFull(c, p[:]); err != nil {
+	// 3. Read port
+	if _, err := io.ReadFull(c, buf[:2]); err != nil {
 		return "", 0, err
 	}
 
-	port := binary.BigEndian.Uint16(p[:])
-	return host, port, nil
-}
+	port := binary.BigEndian.Uint16(buf[:2])
 
-func socks5Reply(c *net.TCPConn, rep byte) error {
+	// 4. SOCKS5 Reply Success
 	// VER REP RSV ATYP BND.ADDR BND.PORT
-	_, err := c.Write([]byte{
-		0x05,
-		rep,
-		0x00,
-		0x01,
-		0, 0, 0, 0,
-		0, 0,
-	})
-	return err
+	if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		return "", 0, err
+	}
+
+	return host, port, nil
 }
 
 func dialRemote(si *serverInfo) (net.Conn, error) {
@@ -346,14 +318,17 @@ func readVLESSResponse(c *bufio.Reader) error {
 	//VLESS Response
 	//Version, Addon Length, Addon
 	//expect 0,0
-	var b [2]byte
-	_, err := io.ReadFull(c, b[:])
+	buf, err := c.Peek(2)
 	if err != nil {
 		return err
 	}
-	if b != [2]byte{} {
-		return errors.New("not VLESS")
+	if buf[0] != 0 {
+		return errors.New("VLESS: Version != 0")
 	}
+	if buf[1] != 0 {
+		return errors.New("VLESS: AddonLen != 0")
+	}
+	c.Discard(2)
 	return nil
 }
 
