@@ -54,7 +54,7 @@ func main() {
 	servers := make([]*serverInfo, 0, len(serverURL))
 	for _, url := range serverURL {
 		si := parseServerURL(url)
-		fmt.Println(si)
+		fmt.Println(si.serverAddr)
 		servers = append(servers, si)
 	}
 
@@ -308,7 +308,7 @@ func readHTTPUpgradeResponse(br *bufio.Reader) error {
 
 	if resp.StatusCode != http.StatusSwitchingProtocols ||
 		resp.Header.Get("Upgrade") != "websocket" ||
-		resp.Header.Get("Connection") != "Upgrade" {
+		!strings.EqualFold(resp.Header.Get("Connection"), "Upgrade") {
 		return errors.New("HTTPUpgrade failed")
 	}
 	return nil
