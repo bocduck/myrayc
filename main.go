@@ -286,7 +286,7 @@ func dialRemote(si *serverInfo) (net.Conn, error) {
 	if si.enableTLS {
 		conn = tls.Client(raw, &tls.Config{
 			ServerName:                  si.serverName,
-			MinVersion:                  tls.VersionTLS13,
+			//MinVersion:                  tls.VersionTLS13,
 			NextProtos:                  si.serverALPN,
 			DynamicRecordSizingDisabled: true,
 		})
