@@ -36,6 +36,8 @@ func (s *serverURLs) Set(value string) error {
 	return nil
 }
 
+var tlsCache tls.ClientSessionCache
+
 func main() {
 	listenAddr := flag.String("b", "127.0.0.1:10809", "Local socks5 listen address")
 	//serverURL := flag.String("c", "", "Server URL")
@@ -65,6 +67,8 @@ func main() {
 	defer ln.Close()
 
 	fmt.Println("SOCKS5 listening on", *listenAddr)
+
+	tlsCache = tls.NewLRUClientSessionCache(0)
 
 	for {
 		c, err := ln.Accept()
@@ -285,16 +289,18 @@ func dialRemote(si *serverInfo) (net.Conn, error) {
 
 	if si.enableTLS {
 		conn = tls.Client(raw, &tls.Config{
-			ServerName:                  si.serverName,
+			ServerName: si.serverName,
 			//MinVersion:                  tls.VersionTLS13,
 			NextProtos:                  si.serverALPN,
 			DynamicRecordSizingDisabled: true,
+			ClientSessionCache:          tlsCache,
 		})
 
 		if err := conn.(*tls.Conn).Handshake(); err != nil {
 			raw.Close()
 			return nil, err
 		}
+		//fmt.Printf("DidResume: %v\n", conn.(*tls.Conn).ConnectionState().DidResume)
 	}
 
 	return conn, nil
