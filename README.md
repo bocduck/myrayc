@@ -26,4 +26,4 @@ curl -x socks5h://127.0.0.1:10809 captive.apple.com
 ## Advanced
 Trust self signed cert by using SSL_CERT_FILE env.
 
-Pin cert sha256sum feature not implemented.
+Pin cert sha256sum feature not implemented yet.
