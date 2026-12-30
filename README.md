@@ -15,6 +15,10 @@ myray.exe -c srvA -c srvB
 ```
 start chrome --proxy-server="socks5://127.0.0.1:10809"
 ```
+### Run Chrome Incognito with WebRTC disabled
+```
+start chrome --incognito --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server="socks5://127.0.0.1:10809"
+```
 ### Run curl test
 ```
 curl -x socks5h://127.0.0.1:10809 captive.apple.com
