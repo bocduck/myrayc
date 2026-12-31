@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,29 +22,26 @@ import (
 
 type serverInfo struct {
 	serverAddr string
-	serverName string
-	enableTLS  bool
-	serverALPN []string
+	tlsConfig  *tls.Config // nil if TLS is disabled, read-only after parsing
 	httpHeader []byte
 }
 
-type serverURLs []string
+// stringList is a flag.Value collecting a repeatable string flag.
+type stringList []string
 
-func (s *serverURLs) String() string {
-	return fmt.Sprintf("%v", *s)
+func (s *stringList) String() string {
+	return strings.Join(*s, ",")
 }
 
-func (s *serverURLs) Set(value string) error {
+func (s *stringList) Set(value string) error {
 	*s = append(*s, value)
 	return nil
 }
 
-var tlsCache tls.ClientSessionCache
-
 func main() {
 	listenAddr := flag.String("b", "127.0.0.1:10809", "Local socks5 listen address")
 	//serverURL := flag.String("c", "", "Server URL")
-	var serverURL serverURLs
+	var serverURL stringList
 	flag.Var(&serverURL, "c", "Server URL (can be specified multiple times)")
 	flag.Parse()
 
@@ -68,8 +68,6 @@ func main() {
 
 	fmt.Println("SOCKS5 listening on", *listenAddr)
 
-	tlsCache = tls.NewLRUClientSessionCache(0)
-
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -92,22 +90,20 @@ func parseServerURL(serverURL string) *serverInfo {
 	host := u.Hostname()
 	port := u.Port()
 	si.serverAddr = net.JoinHostPort(host, port)
-	si.serverName = u.Query().Get("sni")
-	if si.serverName == "" {
-		si.serverName = u.Hostname()
-	}
 	path := u.Query().Get("path")
-	si.enableTLS = u.Query().Get("security") == "tls"
-	if si.enableTLS && port == "443" {
-		port = ""
-	} else if !si.enableTLS && port == "80" {
-		port = ""
+	enableTLS := u.Query().Get("security") == "tls"
+	pcs := u.Query().Get("pcs")
+	// Refuse to silently ignore a pin on a plaintext connection
+	if pcs != "" && !enableTLS {
+		panic("pcs requires security=tls")
 	}
-	alpn := u.Query().Get("alpn")
-	if alpn == "" {
-		si.serverALPN = []string{"http/1.1"}
-	} else {
-		si.serverALPN = strings.Split(alpn, ",")
+	if enableTLS {
+		si.tlsConfig = newTLSConfig(u, pcs)
+	}
+	if enableTLS && port == "443" {
+		port = ""
+	} else if !enableTLS && port == "80" {
+		port = ""
 	}
 	fakehost := u.Query().Get("host")
 	var httphostport string
@@ -118,6 +114,45 @@ func parseServerURL(serverURL string) *serverInfo {
 	}
 	si.httpHeader = []byte("GET " + path + " HTTP/1.1\r\nHost: " + httphostport + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 	return &si
+}
+
+// newTLSConfig builds the config shared by all connections to one server.
+func newTLSConfig(u *url.URL, pcs string) *tls.Config {
+	serverName := u.Query().Get("sni")
+	if serverName == "" {
+		serverName = u.Hostname()
+	}
+	alpn := []string{"http/1.1"}
+	if v := u.Query().Get("alpn"); v != "" {
+		alpn = strings.Split(v, ",")
+	}
+	config := &tls.Config{
+		ServerName: serverName,
+		//MinVersion:                  tls.VersionTLS13,
+		NextProtos:                  alpn,
+		DynamicRecordSizingDisabled: true,
+		// Per server: resumed sessions skip VerifyPeerCertificate, so a session
+		// must never be shared with a server that has a different pin.
+		ClientSessionCache: tls.NewLRUClientSessionCache(0),
+	}
+	if pcs != "" {
+		h, err := hex.DecodeString(pcs) // sha256sum format
+		if err != nil || len(h) != sha256.Size {
+			panic("invalid pcs value: " + pcs)
+		}
+		pin := [sha256.Size]byte(h)
+		// Only the leaf certificate is checked: intermediates, roots, server
+		// name and expiry are ignored
+		config.InsecureSkipVerify = true
+		config.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			hash := sha256.Sum256(rawCerts[0])
+			if hash != pin {
+				return fmt.Errorf("pcs: certificate not pinned, leaf sha256=%x", hash)
+			}
+			return nil
+		}
+	}
+	return config
 }
 
 func handle(c *net.TCPConn, si *serverInfo) {
@@ -287,14 +322,8 @@ func dialRemote(si *serverInfo) (net.Conn, error) {
 
 	var conn net.Conn = raw
 
-	if si.enableTLS {
-		conn = tls.Client(raw, &tls.Config{
-			ServerName: si.serverName,
-			//MinVersion:                  tls.VersionTLS13,
-			NextProtos:                  si.serverALPN,
-			DynamicRecordSizingDisabled: true,
-			ClientSessionCache:          tlsCache,
-		})
+	if si.tlsConfig != nil {
+		conn = tls.Client(raw, si.tlsConfig)
 
 		if err := conn.(*tls.Conn).Handshake(); err != nil {
 			raw.Close()
