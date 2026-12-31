@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+var dialer = &net.Dialer{Timeout: 10 * time.Second}
+
 type serverInfo struct {
 	serverAddr string
 	tlsConfig  *tls.Config // nil if TLS is disabled, read-only after parsing
@@ -165,9 +167,16 @@ func handle(c *net.TCPConn, si *serverInfo) {
 
 	fmt.Printf("SOCKS5 CONNECT %s:%d\n", host, port)
 
-	remote, err := dialRemote(si)
-	if err != nil {
-		fmt.Println("dial:", err)
+	var remote net.Conn
+	var errDial error
+	if si.tlsConfig != nil {
+		remote, errDial = tls.DialWithDialer(dialer, "tcp", si.serverAddr, si.tlsConfig)
+		//fmt.Printf("DidResume: %v\n", remote.(*tls.Conn).ConnectionState().DidResume)
+	} else {
+		remote, errDial = dialer.Dial("tcp", si.serverAddr)
+	}
+	if errDial != nil {
+		fmt.Println("dial:", errDial)
 		return
 	}
 	defer remote.Close()
@@ -314,35 +323,13 @@ func socks5Handshake(c *net.TCPConn) (string, uint16, error) {
 	return host, port, nil
 }
 
-func dialRemote(si *serverInfo) (net.Conn, error) {
-	raw, err := net.DialTimeout("tcp", si.serverAddr, 10*time.Second)
-	if err != nil {
-		return nil, err
-	}
-
-	var conn net.Conn = raw
-
-	if si.tlsConfig != nil {
-		conn = tls.Client(raw, si.tlsConfig)
-
-		if err := conn.(*tls.Conn).Handshake(); err != nil {
-			raw.Close()
-			return nil, err
-		}
-		//fmt.Printf("DidResume: %v\n", conn.(*tls.Conn).ConnectionState().DidResume)
-	}
-
-	return conn, nil
-}
-
 func readHTTPUpgradeResponse(br *bufio.Reader) error {
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		return err
 	}
-
 	if resp.StatusCode != http.StatusSwitchingProtocols ||
-		resp.Header.Get("Upgrade") != "websocket" ||
+		!strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") ||
 		!strings.EqualFold(resp.Header.Get("Connection"), "Upgrade") {
 		return errors.New("HTTPUpgrade failed")
 	}
@@ -351,7 +338,7 @@ func readHTTPUpgradeResponse(br *bufio.Reader) error {
 
 func readVLESSResponse(c *bufio.Reader) error {
 	//VLESS Response
-	//Version, Addon Length, Addon
+	//Version 1, AddonLen 1, [Addon]
 	//expect 0,0
 	buf, err := c.Peek(2)
 	if err != nil {
