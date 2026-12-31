@@ -24,5 +24,5 @@ start chrome --incognito --webrtc-ip-handling-policy=disable_non_proxied_udp --p
 curl -x socks5h://127.0.0.1:10809 captive.apple.com
 ```
 ## Advanced
-Pin cert sha256sum feature only applies to leaf certificate and bypass some basic check.  
-Consider trust self signed cert by using SSL_CERT_FILE env, for standard behavior.
+The certificate pinning feature using SHA-256 fingerprints only applies to the leaf certificate and bypasses some basic checks.  
+To trust a self-signed certificate using the standard behavior, set the SSL_CERT_FILE environment variable.
